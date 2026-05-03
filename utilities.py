@@ -45,17 +45,17 @@ def scaled_dot_product_attention(q, k, v):
     # --------------------------------------------
 
     # Compute the dot product between queries and keys.
-    matmul_qk = ...  # Shape: (batch_size, num_heads, seq_len_q, seq_len_k)
+    matmul_qk = np.dot(q, k.T)  # Shape: (batch_size, num_heads, seq_len_q, seq_len_k)
 
     # Scale the dot products by the square root of the depth.
-    dk = ...
-    scaled_attention_logits = ...
+    dk = k.shape[-1]
+    scaled_attention_logits = matmul_qk/np.sqrt(dk)
 
     # Apply the softmax function to obtain the attention weights (use tf.nn.softmax).
-    attention_weights = ...  # Shape: (batch_size, num_heads, seq_len_q, seq_len_k)
+    attention_weights = tf.nn.softmax(scaled_attention_logits)  # Shape: (batch_size, num_heads, seq_len_q, seq_len_k)
 
     # Compute the weighted sum of the values.
-    output = ...  # Shape: (batch_size, num_heads, seq_len_q, depth)
+    output = np.dot(attention_weights, v)  # Shape: (batch_size, num_heads, seq_len_q, depth)
 
     # ============================================
 
@@ -87,10 +87,10 @@ class MultiHeadAttention(layers.Layer):
 
         # Initialize the weights for the projection layers. Note that here we are combining all the heads together.
         # Remember to set the trainable parameter to True
-        self.WQ = tf.Variable(...)  # of shape (n_heads, proj_size, dq=dk)
-        self.WK = tf.Variable(...)  # of shape (n_heads, proj_size, dk=dq)
-        self.WV = tf.Variable(...)  # of shape (n_heads, proj_size, dv)
-        self.WO = tf.Variable(...)  # of shape (n_heads*proj_size, proj_size)
+        self.WQ = tf.Variable(n_heads, proj_size, dk, trainable = True)  # of shape (n_heads, proj_size, dq=dk)
+        self.WK = tf.Variable(n_heads, proj_size, dk, trainable = True)  # of shape (n_heads, proj_size, dk=dq)
+        self.WV = tf.Variable(n_heads, proj_size, dv, trainable = True)  # of shape (n_heads, proj_size, dv)
+        self.WO = tf.Variable(n_heads*proj_size, proj_size, trainable = True)  # of shape (n_heads*proj_size, proj_size)
 
         # ============================================
 
@@ -126,31 +126,34 @@ class MultiHeadAttention(layers.Layer):
         # NOTE : here one needs to use tf.experimental.numpy.dot instead of tf.matmul as the former supports broadcasting.
 
         Qh = tf.experimental.numpy.dot(
-            ...
+            Q, self.WQ
         )  # of shape (batch_size, number_of_Q, n_heads, dk=dq)
         Kh = tf.experimental.numpy.dot(
-            ...
+            K, self.WK
         )  # of shape (batch_size, number_of_K, n_heads, dk=dq)
         Vh = tf.experimental.numpy.dot(
-            ...
+            V, self.WV
         )  # of shape (batch_size, number_of_V, n_heads, dv)
 
         # Bring the number of queries, keys, and their dimension to the last two axes so that we can use the scaled_dot_product_attention function
-        Qh = tf.transpose(...)  # of shape (batch_size, H, number_of_Q, proj_size)
-        Kh = tf.transpose(...)  # of shape (batch_size, H, number_of_K, proj_size)
-        Vh = tf.transpose(...)  # of shape (batch_size, H, number_of_V, proj_size)
+        Qh = tf.transpose(Qh, perm = [0, 2, 1, 3])  # of shape (batch_size, H, number_of_Q, proj_size)
+        Kh = tf.transpose(Kh, perm = [0, 2, 1, 3])  # of shape (batch_size, H, number_of_K, proj_size)
+        Vh = tf.transpose(Vh, perm = [0, 2, 1, 3])  # of shape (batch_size, H, number_of_V, proj_size)
 
         # Computing the dot-product attention
         attention_pooling_h, attention_weights_h = scaled_dot_product_attention(
-            ...
+            q = Qh,
+            k = Kh,
+            v = Vh
         )  # of shape (batch_size, n_heads, number_of_Q, proj_size)
 
         # Flattening (concatenate) across the number of heads.
-        A = tf.reshape(...)  # of shape (batch_size, number_of_Q, n_heads*proj_dim)
+        A = tf.transpose(attention_pooling_h, perm=[0, 2, 1, 3])
+        A = tf.reshape(A, (tf.shape(A)[0], tf.shape(A)[1], -1))  # of shape (batch_size, number_of_Q, n_heads*proj_dim)
 
         # Projecting the concatenated heads to the output space
         A = tf.experimental.numpy.dot(
-            ...
+            A, self.WO
         )  # of shape (batch_size, number_of_Q, proj_dim)
 
         # ============================================
@@ -179,8 +182,8 @@ def mlp(x, hidden_units, dropout_rate):
     # --------------------------------------------
 
     for units in hidden_units:
-        ...
-        ...
+        x = Dense(units, activation='relu')(x) # activate dense
+        x = Dropout(dropout_rate)(x) # drop out
 
     # ============================================
     return x
@@ -206,24 +209,27 @@ def transformerBlock(x, num_heads, projection_dim, transformer_units, dropout_ra
     # --------------------------------------------
 
     # apply the multi-head attention
-    attention_output = MultiHeadAttention(...)(
-        ...
-    )  # NOTE: here we are using the MultiHeadAttention layer to compute the SELF ATTENTION
+    attention_output = MultiHeadAttention(
+    num_heads,
+    projection_dim,
+    dk=projection_dim,
+    dv=projection_dim
+    )(x, x, x)  # NOTE: here we are using the MultiHeadAttention layer to compute the SELF ATTENTION
 
     # apply dropout
-    attention_output = ...
+    Dropout(dropout_rate)(attention_output)
 
     # apply the skip connection and layer normalization
-    x1 = ...
+    x1 = LayerNormalization(epsilon=1e-6)(x + attention_output)
 
     # apply the MLP
-    mlp_output = mlp(...)
+    mlp_output = mlp(x1, transformer_units, dropout_rate)
 
     # apply dropout
-    mlp_output = ...
+    mlp_output = Dropout(dropout_rate)(mlp_output)
 
     # apply the skip connection and layer normalization
-    x2 = ...
+    x2 = LayerNormalization(epsilon=1e-6)(x1 + mlp_output)
 
     # ============================================
     return x2
@@ -258,13 +264,18 @@ class PatchExtractor(Layer):
         batch_size = tf.shape(images)[0]
 
         # Use the tf.image.extract_patches function to extract patches from the images (see documentation for details: https://www.tensorflow.org/api_docs/python/tf/image/extract_patches)
-        patches = tf.image.extract_patches(...)
+        patches = tf.image.extract_patches(images = images,
+                                           sizes = [1, self.patch_size, self.patch_size],
+                                           strides = [1, self.patch_size, self.patch_size],
+                                           rates = [1, 1, 1, 1],
+                                           padding = "VALID"
+                                           )
 
         # get the dimensions of the patches tensor
-        patch_dims = ...
+        patch_dims = tf.shape(patches)[-1]
 
         # reshape the patches tensor to have the correct shape (batch_size, num_patches, patch_dims)
-        patches = tf.reshape(...)
+        patches = tf.reshape(patches, [batch_size, -1, patch_dims])
 
         # ============================================
         return patches
@@ -300,26 +311,26 @@ class PatchEncoder(Layer):
         # --------------------------------------------
 
         # get the batch size
-        batch = ...
+        batch = tf.shape(patch)[0]
 
         # Reshape the class token embeddings (first make as many copies as the batch size and then reshape)
         # Use the tf.tile function to make as many copies of the class token as the batch size (see documentation for details: https://www.tensorflow.org/api_docs/python/tf/tile)
-        class_token = tf.tile(...)
-        class_token = tf.reshape(...)  # shape: (batch_size, 1, projection_dim)
+        class_token = tf.tile(self.class_token, [batch, 1])
+        class_token = tf.reshape(class_token, [batch_size, 1, self.projection_dim])  # shape: (batch_size, 1, projection_dim)
 
         # Project the patches using the projection layer
-        patches_embed = self.projection(...)
+        patches_embed = self.projection(patch)
         # patches_embed = patch
 
         # concatenate the class token to the patches
-        patches_embed = tf.concat(...)
+        patches_embed = tf.concat(class_token, patches_embed, axis = 1)
 
         # calculate positional embeddings based on the number of patches (how many positions?)
-        positions = tf.range(...)
-        positions_embed = self.position_embedding(...)
+        positions = tf.range(start = 0, limit = self.num_patches + 1, delta = 1)
+        positions_embed = self.position_embedding(positions)
 
         # add the positional embeddings to the patch embeddings
-        encoded = ...
+        encoded = patches_embed + positions_embed
 
         # ============================================
 
@@ -364,20 +375,20 @@ def create_vit_classifier(
     # --------------------------------------------
 
     # Define input layer
-    inputs = ...
+    inputs = Input(shape = input_shape)
 
     # Augment data (if provided)
     if data_augmentation is not None:
         inputs = data_augmentation(inputs)
 
     # Create patches.
-    patches = ...
+    patches = PatchExtractor(patch_size)(x)
 
     # Encode patches.
     ## Calculate the number of patches
-    num_patches = ...
+    num_patches = (input_shape[0] // patch_size) ** 2
     ## Encode the patches using the PatchEncoder layer
-    encoded_patches = ...
+    encoded_patches = PatchEncoder(num_patches, embedding_proj_dim)(patches)
 
     # Create multiple layers of the Transformer block
     ## define mlp transformer units based on the msa_proj_dim
@@ -387,17 +398,27 @@ def create_vit_classifier(
     ]  # Size of the transformer layers
 
     for _ in range(transformer_layers):
-        encoded_patches = ...
+        encoded_patches = transformerBlock(
+        encoded_patches,
+        num_heads=num_heads,
+        projection_dim=msa_proj_dim,
+        transformer_units=transformer_units,
+        dropout_rate=msa_dropout_rate,
+    )
 
     # Take out the class token (it is the last token)
-    representation = ...
+    representation = encoded_patches[:, 0, :]
 
     # classification head applied to the class token
     ## Add mpl
-    features = ...
+    features = mlp(
+    representation,
+    mlp_classification_head_units,
+    mlp_classification_head_dropout_rate
+)
 
     ## features to the number of classes
-    logits = ...
+    logits = layers.Dense(num_classes)(features)
 
     # ============================================
 
